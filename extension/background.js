@@ -3,6 +3,7 @@ import { findAdjacentBrowserWindow } from './shared/windowRouter.js';
 const api = typeof browser !== 'undefined' ? browser : chrome;
 
 let activeOwnerWindowId = null;
+let lastEdgeCrossAt = 0;
 
 function isInjectableUrl(url) {
   return typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
@@ -65,19 +66,49 @@ async function ensureActiveOwnerWindow() {
   return activeOwnerWindowId;
 }
 
-async function notifyWindowActiveTab(windowId, message) {
+async function sendToTabSafe(tab, message) {
+  if (!tab || !tab.id || !isInjectableUrl(tab.url)) return false;
   try {
-    const tabs = await api.tabs.query({ windowId, active: true });
-    if (tabs && tabs[0] && tabs[0].id && isInjectableUrl(tabs[0].url)) {
-      try {
-        await api.tabs.sendMessage(tabs[0].id, message);
-      } catch {
-        await injectIntoTab(tabs[0]);
-        await api.tabs.sendMessage(tabs[0].id, message).catch(() => {});
-      }
-    }
+    await api.tabs.sendMessage(tab.id, message);
+    return true;
   } catch {
-    // ignore
+    const injected = await injectIntoTab(tab);
+    if (!injected) return false;
+    try {
+      await api.tabs.sendMessage(tab.id, message);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+async function claimOwnerWindow(newWindowId, activeTab = null) {
+  const prevId = activeOwnerWindowId;
+  activeOwnerWindowId = newWindowId;
+
+  if (prevId !== null && prevId !== newWindowId) {
+    try {
+      const prevTabs = await api.tabs.query({ windowId: prevId, active: true });
+      if (prevTabs[0]) {
+        api.tabs.sendMessage(prevTabs[0].id, { type: 'PET_OWNERSHIP_CHANGED', isOwner: false }).catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  let targetTab = activeTab;
+  if (!targetTab) {
+    try {
+      const tabs = await api.tabs.query({ windowId: newWindowId, active: true });
+      targetTab = tabs[0] || null;
+    } catch {
+      targetTab = null;
+    }
+  }
+  if (targetTab) {
+    await sendToTabSafe(targetTab, { type: 'PET_OWNERSHIP_CHANGED', isOwner: true });
   }
 }
 
@@ -86,11 +117,8 @@ async function broadcastToAllActiveTabs(message) {
     const wins = await api.windows.getAll({ populate: true, windowTypes: ['normal'] });
     for (const w of wins) {
       const activeTab = (w.tabs || []).find(t => t.active && isInjectableUrl(t.url));
-      if (activeTab && activeTab.id) {
-        api.tabs.sendMessage(activeTab.id, message).catch(async () => {
-          await injectIntoTab(activeTab);
-          api.tabs.sendMessage(activeTab.id, message).catch(() => {});
-        });
+      if (activeTab) {
+        await sendToTabSafe(activeTab, message);
       }
     }
   } catch {
@@ -106,19 +134,34 @@ api.runtime.onStartup.addListener(() => {
   injectAllOpenTabs();
 });
 
+// Immediately show the pet on whichever tab the user switches to!
+api.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
+  try {
+    const tab = await api.tabs.get(tabId);
+    if (!isInjectableUrl(tab.url)) return;
+    await claimOwnerWindow(windowId, tab);
+  } catch {
+    // ignore
+  }
+});
+
+// When a newly opened/navigated active tab finishes loading, ensure pet appears immediately
+api.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  if (changeInfo.status !== 'complete' || !tab.active || !isInjectableUrl(tab.url)) return;
+  if (activeOwnerWindowId === null || tab.windowId === activeOwnerWindowId) {
+    await claimOwnerWindow(tab.windowId, tab);
+  }
+});
+
+// When user focuses another browser window, bring the pet there (unless it just crossed side-by-side)
 api.windows.onFocusChanged.addListener(async (winId) => {
   if (winId === api.windows.WINDOW_ID_NONE) return;
+  if (Date.now() - lastEdgeCrossAt < 4000) return;
   try {
     const win = await api.windows.get(winId, { populate: true });
     const activeTab = (win.tabs || []).find(t => t.active);
     if (!activeTab || !isInjectableUrl(activeTab.url)) return;
-
-    // If no valid owner exists yet, claim this window automatically
-    const currentOwner = await ensureActiveOwnerWindow();
-    if (currentOwner === null) {
-      activeOwnerWindowId = winId;
-      await notifyWindowActiveTab(winId, { type: 'PET_OWNERSHIP_CHANGED', isOwner: true });
-    }
+    await claimOwnerWindow(winId, activeTab);
   } catch {
     // ignore
   }
@@ -129,7 +172,7 @@ api.windows.onRemoved.addListener(async (removedId) => {
     activeOwnerWindowId = null;
     const nextId = await ensureActiveOwnerWindow();
     if (nextId !== null) {
-      await notifyWindowActiveTab(nextId, { type: 'PET_OWNERSHIP_CHANGED', isOwner: true });
+      await claimOwnerWindow(nextId);
     }
   }
 });
@@ -137,13 +180,14 @@ api.windows.onRemoved.addListener(async (removedId) => {
 api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     const senderWindowId = sender?.tab?.windowId ?? null;
+    const senderIsActiveTab = sender?.tab?.active !== false;
 
     if (msg.type === 'PET_QUERY_OWNERSHIP') {
       const ownerId = await ensureActiveOwnerWindow();
       if (ownerId === null && senderWindowId !== null) {
         activeOwnerWindowId = senderWindowId;
       }
-      const isOwner = activeOwnerWindowId === null || senderWindowId === activeOwnerWindowId;
+      const isOwner = senderIsActiveTab && (activeOwnerWindowId === null || senderWindowId === activeOwnerWindowId);
       sendResponse({ isOwner, ownerWindowId: activeOwnerWindowId });
       return;
     }
@@ -159,7 +203,7 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       const targetTab = (targetWin.tabs || []).find(t => t.active);
-      if (!targetTab || !targetTab.id || !isInjectableUrl(targetTab.url)) {
+      if (!targetTab || !isInjectableUrl(targetTab.url)) {
         sendResponse({ transferred: false });
         return;
       }
@@ -171,23 +215,12 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         vx: msg.vx ?? 150
       };
 
-      try {
-        await api.tabs.sendMessage(targetTab.id, enterMsg);
+      const ok = await sendToTabSafe(targetTab, enterMsg);
+      if (ok) {
         activeOwnerWindowId = targetWin.id;
+        lastEdgeCrossAt = Date.now();
         sendResponse({ transferred: true, targetWindowId: targetWin.id });
-      } catch {
-        // Inject into target tab if it wasn't injected yet, then retry handoff!
-        const injected = await injectIntoTab(targetTab);
-        if (injected) {
-          try {
-            await api.tabs.sendMessage(targetTab.id, enterMsg);
-            activeOwnerWindowId = targetWin.id;
-            sendResponse({ transferred: true, targetWindowId: targetWin.id });
-            return;
-          } catch {
-            // fall through
-          }
-        }
+      } else {
         sendResponse({ transferred: false });
       }
       return;
@@ -196,7 +229,8 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'SPAWN_TOY') {
       const ownerId = await ensureActiveOwnerWindow();
       if (ownerId !== null) {
-        await notifyWindowActiveTab(ownerId, { type: 'SPAWN_TOY', kind: msg.kind });
+        const tabs = await api.tabs.query({ windowId: ownerId, active: true });
+        if (tabs[0]) await sendToTabSafe(tabs[0], { type: 'SPAWN_TOY', kind: msg.kind });
       }
       sendResponse({ ok: true });
       return;

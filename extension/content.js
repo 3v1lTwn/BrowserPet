@@ -476,6 +476,19 @@
     }
   });
 
+  // Whenever this tab becomes visible in front of the user, refresh ownership & settings immediately
+  document.addEventListener('visibilitychange', async () => {
+    if (!document.hidden) {
+      await loadStorageState();
+      try {
+        const resp = await api.runtime.sendMessage({ type: 'PET_QUERY_OWNERSHIP' });
+        if (resp && typeof resp.isOwner === 'boolean') isWindowOwner = resp.isOwner;
+      } catch {
+        // ignore
+      }
+    }
+  });
+
   // Initialize ownership + storage then start 60 FPS loop
   (async () => {
     await loadStorageState();
