@@ -435,7 +435,16 @@
   let lastTs = performance.now();
   let lastScan = 0;
   let rafId = 0;
+  let aliveTimer = 0;
   let disposed = false;
+
+  function isExtensionAlive() {
+    try {
+      return Boolean(api.runtime && api.runtime.id && api.runtime.getURL(''));
+    } catch {
+      return false;
+    }
+  }
 
   const onVisibilityChange = async () => {
     if (!api.runtime?.id) {
@@ -453,6 +462,7 @@
     if (disposed) return;
     disposed = true;
     if (rafId) cancelAnimationFrame(rafId);
+    if (aliveTimer) clearInterval(aliveTimer);
     window.removeEventListener('resize', resizeCanvas);
     window.removeEventListener('mousemove', onMouseMove);
     window.removeEventListener('mousedown', onMouseDown);
@@ -461,10 +471,16 @@
     host.remove();
   };
 
+  aliveTimer = setInterval(() => {
+    if (!isExtensionAlive()) {
+      window.__browserPetCleanup();
+    }
+  }, 800);
+
   function loop(ts) {
     if (disposed) return;
     // Immediately remove pet & listeners if the extension is disabled, reloaded, or uninstalled!
-    if (!api.runtime?.id) {
+    if (!isExtensionAlive()) {
       window.__browserPetCleanup();
       return;
     }
