@@ -9,6 +9,7 @@ const defaults = {
   autonomousLiving: true,
   showParticles: true,
   isVisible: true,
+  isPaused: false,
   crossBrowserWindows: true
 };
 
@@ -22,8 +23,15 @@ const els = {
   size: document.getElementById('size'),
   sizeVal: document.getElementById('sizeVal'),
   speed: document.getElementById('speed'),
-  speedVal: document.getElementById('speedVal')
+  speedVal: document.getElementById('speedVal'),
+  pauseBtn: document.getElementById('pauseBtn')
 };
+
+function updatePauseButton() {
+  els.pauseBtn.textContent = settings.isPaused ? '▶ Resume' : '⏸ Pause';
+  els.pauseBtn.style.background = settings.isPaused ? '#15803d' : '#252936';
+  els.pauseBtn.style.borderColor = settings.isPaused ? '#22c55e' : '#363c4e';
+}
 
 async function save() {
   await api.storage.local.set({ settings });
@@ -41,7 +49,14 @@ async function save() {
   els.sizeVal.textContent = `${settings.petSize} px`;
   els.speed.value = settings.movementSpeed;
   els.speedVal.textContent = `${settings.movementSpeed} px/s`;
+  updatePauseButton();
 })();
+
+els.pauseBtn.addEventListener('click', () => {
+  settings.isPaused = !settings.isPaused;
+  updatePauseButton();
+  save();
+});
 
 els.visible.addEventListener('change', () => { settings.isVisible = els.visible.checked; save(); });
 els.living.addEventListener('change', () => { settings.autonomousLiving = els.living.checked; save(); });

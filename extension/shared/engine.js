@@ -10,6 +10,7 @@
     autonomousLiving: true,
     showParticles: true,
     isVisible: true,
+    isPaused: false,
     crossBrowserWindows: true
   });
 
@@ -40,6 +41,7 @@
     merged.autonomousLiving = merged.autonomousLiving !== false;
     merged.showParticles = merged.showParticles !== false;
     merged.isVisible = merged.isVisible !== false;
+    merged.isPaused = merged.isPaused === true;
     merged.crossBrowserWindows = merged.crossBrowserWindows !== false;
     return merged;
   }

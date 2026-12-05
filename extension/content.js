@@ -449,7 +449,7 @@
     lastTs = ts;
     if (edgeCrossCooldown > 0) edgeCrossCooldown = Math.max(0, edgeCrossCooldown - dt);
 
-    if (isWindowOwner && settings.isVisible && !document.hidden) {
+    if (isWindowOwner && settings.isVisible && !settings.isPaused && !document.hidden) {
       if (ts - lastScan > 450) {
         lastScan = ts;
         scanDomPerches();

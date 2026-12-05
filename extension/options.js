@@ -11,6 +11,7 @@ const archiveFile = document.getElementById('archiveFile');
 const previewCanvas = document.getElementById('previewCanvas');
 const previewCtx = previewCanvas.getContext('2d');
 const previewTitle = document.getElementById('previewTitle');
+const studioPauseBtn = document.getElementById('studioPauseBtn');
 
 let previewFrames = [];
 let previewTick = 0;
@@ -46,11 +47,22 @@ setInterval(() => {
 
 async function loadState() {
   const data = await api.storage.local.get(['settings', 'pets']);
-  const settings = { selectedPetId: 'builtin-mochi', ...(data.settings || {}) };
+  const settings = { selectedPetId: 'builtin-mochi', isPaused: false, ...(data.settings || {}) };
+  studioPauseBtn.textContent = settings.isPaused ? '▶ Resume' : '⏸ Pause';
+  studioPauseBtn.style.background = settings.isPaused ? '#15803d' : '#252936';
   const pets = Array.isArray(data.pets) ? data.pets : [];
   renderPetList(settings, pets);
   updatePreview(settings, pets);
 }
+
+studioPauseBtn.addEventListener('click', async () => {
+  const data = await api.storage.local.get(['settings']);
+  const cur = { ...(data.settings || {}) };
+  cur.isPaused = !cur.isPaused;
+  await api.storage.local.set({ settings: cur });
+  api.runtime.sendMessage({ type: 'SETTINGS_UPDATED' }).catch(() => {});
+  loadState();
+});
 
 function renderPetList(settings, pets) {
   petList.innerHTML = '';
