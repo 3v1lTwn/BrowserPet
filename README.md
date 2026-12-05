@@ -26,6 +26,10 @@
   <img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License" />
 </p>
 
+<p align="center">
+  <img src="docs/demo.gif" alt="BrowserPet Side-by-Side Browser Demo" width="760" />
+</p>
+
 ---
 
 ## ✨ Features
