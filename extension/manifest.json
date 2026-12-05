@@ -11,8 +11,13 @@
   },
   "permissions": [
     "storage",
+    "unlimitedStorage",
+    "scripting",
     "tabs",
     "windows"
+  ],
+  "host_permissions": [
+    "<all_urls>"
   ],
   "background": {
     "service_worker": "background.js",

@@ -8,12 +8,48 @@ const styleSelect = document.getElementById('styleSelect');
 const petNameInput = document.getElementById('petName');
 const sheetFile = document.getElementById('sheetFile');
 const archiveFile = document.getElementById('archiveFile');
+const previewCanvas = document.getElementById('previewCanvas');
+const previewCtx = previewCanvas.getContext('2d');
+const previewTitle = document.getElementById('previewTitle');
+
+let previewFrames = [];
+let previewTick = 0;
+
+function updatePreview(settings, pets) {
+  const active = pets.find(p => p.id === settings.selectedPetId);
+  previewTitle.textContent = active ? `Active Pet: ${active.name}` : 'Active Pet: Mochi (Default Cat)';
+  previewFrames = [];
+  if (active && active.poses) {
+    const keys = ['walk1', 'walk2', 'walk3', 'walk4', 'idle'].filter(k => active.poses[k]);
+    for (const k of keys) {
+      const im = new Image();
+      im.src = active.poses[k];
+      previewFrames.push(im);
+    }
+  }
+}
+
+setInterval(() => {
+  previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+  const ready = previewFrames.filter(im => im.complete && im.naturalWidth > 0);
+  if (ready.length > 0) {
+    const im = ready[previewTick % ready.length];
+    previewCtx.drawImage(im, 0, 0, previewCanvas.width, previewCanvas.height);
+    previewTick++;
+  } else {
+    previewCtx.font = '72px system-ui, sans-serif';
+    previewCtx.textAlign = 'center';
+    previewCtx.textBaseline = 'middle';
+    previewCtx.fillText('🐱', 112, 118);
+  }
+}, 180);
 
 async function loadState() {
   const data = await api.storage.local.get(['settings', 'pets']);
   const settings = { selectedPetId: 'builtin-mochi', ...(data.settings || {}) };
   const pets = Array.isArray(data.pets) ? data.pets : [];
   renderPetList(settings, pets);
+  updatePreview(settings, pets);
 }
 
 function renderPetList(settings, pets) {

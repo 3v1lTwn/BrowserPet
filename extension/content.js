@@ -469,6 +469,13 @@
     requestAnimationFrame(loop);
   }
 
+  // Listen directly to storage changes so newly imported pets & settings apply instantly
+  api.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && (changes.settings || changes.pets)) {
+      loadStorageState();
+    }
+  });
+
   // Initialize ownership + storage then start 60 FPS loop
   (async () => {
     await loadStorageState();
