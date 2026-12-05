@@ -150,8 +150,7 @@
     return r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
   }
 
-  // Pointer interaction on window (zero impact when not touching pet or toy)
-  window.addEventListener('mousemove', (e) => {
+  const onMouseMove = (e) => {
     const x = e.clientX;
     const y = e.clientY;
     cursorPhys = { x, y: viewH - y };
@@ -179,9 +178,9 @@
         emitParticles(engine.handlePetted());
       }
     }
-  }, { passive: true });
+  };
 
-  window.addEventListener('mousedown', (e) => {
+  const onMouseDown = (e) => {
     if (e.button !== 0 || !isWindowOwner || !settings.isVisible) return;
     const x = e.clientX;
     const y = e.clientY;
@@ -201,9 +200,9 @@
       engine.beginDrag();
       e.preventDefault();
     }
-  });
+  };
 
-  window.addEventListener('mouseup', () => {
+  const onMouseUp = () => {
     if (isDraggingToy && activeToy) {
       isDraggingToy = false;
       activeToy.endDrag();
@@ -217,7 +216,11 @@
         emitParticles(engine.handleClick());
       }
     }
-  });
+  };
+
+  window.addEventListener('mousemove', onMouseMove, { passive: true });
+  window.addEventListener('mousedown', onMouseDown);
+  window.addEventListener('mouseup', onMouseUp);
 
   // Side-by-side browser window crossing!
   async function tryCrossBrowserWindow(side) {
@@ -434,14 +437,37 @@
   let rafId = 0;
   let disposed = false;
 
+  const onVisibilityChange = async () => {
+    if (!api.runtime?.id) {
+      window.__browserPetCleanup();
+      return;
+    }
+    if (!document.hidden && edgeCrossCooldown <= 0) {
+      isWindowOwner = true;
+      await loadStorageState();
+      api.runtime.sendMessage({ type: 'PET_TAB_VISIBLE' }).catch(() => {});
+    }
+  };
+
   window.__browserPetCleanup = () => {
+    if (disposed) return;
     disposed = true;
     if (rafId) cancelAnimationFrame(rafId);
+    window.removeEventListener('resize', resizeCanvas);
+    window.removeEventListener('mousemove', onMouseMove);
+    window.removeEventListener('mousedown', onMouseDown);
+    window.removeEventListener('mouseup', onMouseUp);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     host.remove();
   };
 
   function loop(ts) {
     if (disposed) return;
+    // Immediately remove pet & listeners if the extension is disabled, reloaded, or uninstalled!
+    if (!api.runtime?.id) {
+      window.__browserPetCleanup();
+      return;
+    }
     if (window.innerWidth !== viewW || window.innerHeight !== viewH) {
       resizeCanvas();
     }
@@ -492,13 +518,7 @@
   });
 
   // Whenever this tab becomes visible in front of the user, show the pet immediately!
-  document.addEventListener('visibilitychange', async () => {
-    if (!document.hidden && edgeCrossCooldown <= 0) {
-      isWindowOwner = true;
-      await loadStorageState();
-      api.runtime.sendMessage({ type: 'PET_TAB_VISIBLE' }).catch(() => {});
-    }
-  });
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   // Start immediately on the visible tab
   (async () => {
