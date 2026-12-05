@@ -1,15 +1,16 @@
 /**
- * Finds the nearest side-by-side browser window when a pet walks off the left or right edge
- * of `sourceWindow`. Works for Chrome, Opera, and Safari normal windows.
+ * Finds adjacent browser windows when a pet or toy exits the left or right edge
+ * of `sourceWindow`. Supports side-by-side windows on the same monitor as well as
+ * windows across multiple monitors (including negative coordinates and vertical offsets).
  *
  * @param {object} sourceWindow - { id, left, top, width, height, state }
- * @param {Array<object>} allWindows - list of open normal browser windows
- * @param {'left'|'right'} exitSide - which edge the pet exited from
- * @returns {object|null} target window to transfer the pet into, or null
+ * @param {Array<object>} allWindows - list of open browser windows
+ * @param {'left'|'right'} exitSide - which edge the pet/toy exited from
+ * @returns {Array<object>} candidate target windows sorted from nearest to farthest
  */
-export function findAdjacentBrowserWindow(sourceWindow, allWindows, exitSide) {
+export function findAdjacentBrowserWindows(sourceWindow, allWindows, exitSide) {
   if (!sourceWindow || !Array.isArray(allWindows) || allWindows.length < 2) {
-    return null;
+    return [];
   }
 
   const srcLeft = sourceWindow.left ?? 0;
@@ -18,9 +19,9 @@ export function findAdjacentBrowserWindow(sourceWindow, allWindows, exitSide) {
   const srcHeight = sourceWindow.height ?? 0;
   const srcRight = srcLeft + srcWidth;
   const srcBottom = srcTop + srcHeight;
+  const srcCenterX = srcLeft + srcWidth * 0.5;
 
-  let best = null;
-  let bestScore = Infinity;
+  const candidates = [];
 
   for (const win of allWindows) {
     if (!win || win.id === sourceWindow.id) continue;
@@ -33,31 +34,40 @@ export function findAdjacentBrowserWindow(sourceWindow, allWindows, exitSide) {
     const wHeight = win.height ?? 0;
     const wRight = wLeft + wWidth;
     const wBottom = wTop + wHeight;
+    const wCenterX = wLeft + wWidth * 0.5;
 
-    // Require vertical overlap so windows are actually side-by-side
+    // Calculate vertical overlap or vertical gap (tolerant for multi-monitor vertical offsets)
     const overlapY = Math.min(srcBottom, wBottom) - Math.max(srcTop, wTop);
-    if (overlapY < 80) continue;
+    const verticalGap = overlapY >= 0 ? 0 : -overlapY;
+    if (verticalGap > 600) continue;
 
     if (exitSide === 'right') {
-      // Candidate should sit to the right of sourceWindow (allowing slight overlap or up to 360px gap)
+      // Candidate window must sit further right than sourceWindow
       const gap = wLeft - srcRight;
-      if (wLeft <= srcLeft + 40 || gap < -120 || gap > 360) continue;
-      const score = Math.abs(gap);
-      if (score < bestScore) {
-        bestScore = score;
-        best = win;
-      }
+      if (wCenterX <= srcCenterX + 20) continue;
+      if (wLeft <= srcLeft + 20) continue;
+      if (gap < -Math.min(srcWidth * 0.55, 360) || gap > 4000) continue;
+      const score = Math.abs(gap) + verticalGap * 1.5;
+      candidates.push({ win, score });
     } else if (exitSide === 'left') {
-      // Candidate should sit to the left of sourceWindow
+      // Candidate window must sit further left than sourceWindow
       const gap = srcLeft - wRight;
-      if (wRight >= srcRight - 40 || gap < -120 || gap > 360) continue;
-      const score = Math.abs(gap);
-      if (score < bestScore) {
-        bestScore = score;
-        best = win;
-      }
+      if (wCenterX >= srcCenterX - 20) continue;
+      if (wRight >= srcRight - 20) continue;
+      if (gap < -Math.min(srcWidth * 0.55, 360) || gap > 4000) continue;
+      const score = Math.abs(gap) + verticalGap * 1.5;
+      candidates.push({ win, score });
     }
   }
 
-  return best;
+  candidates.sort((a, b) => a.score - b.score);
+  return candidates.map(c => c.win);
+}
+
+/**
+ * Convenience wrapper returning the single best adjacent browser window or null.
+ */
+export function findAdjacentBrowserWindow(sourceWindow, allWindows, exitSide) {
+  const list = findAdjacentBrowserWindows(sourceWindow, allWindows, exitSide);
+  return list.length > 0 ? list[0] : null;
 }

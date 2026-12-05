@@ -88,3 +88,70 @@ test('Standard 4x3 layout has 12 poses and builds clear prompt', () => {
   assert.ok(prompt.includes('4 columns x 3 rows'));
   assert.ok(prompt.includes('#FFFFFF'));
 });
+
+test('Multi-monitor window router finds window across monitors with gap and vertical offset', () => {
+  const macbookWin = { id: 10, left: 100, top: 200, width: 1200, height: 800, type: 'normal', state: 'normal' };
+  const externalWin = { id: 11, left: 2100, top: 40, width: 1400, height: 950, type: 'normal', state: 'normal' };
+  const targetRight = findAdjacentBrowserWindow(macbookWin, [macbookWin, externalWin], 'right');
+  assert.equal(targetRight?.id, 11);
+  const targetLeft = findAdjacentBrowserWindow(externalWin, [macbookWin, externalWin], 'left');
+  assert.equal(targetLeft?.id, 10);
+});
+
+test('PetToyEngine emits crossRight when hitting right edge with neighbor and preserves velocity on transfer', () => {
+  const ball = new PetToyEngine('ball', 750, 120, 320, 150, { width: 800, height: 600 });
+  ball.canCrossRight = true;
+  let crossed = false;
+  let crossData = null;
+  for (let i = 0; i < 40; i++) {
+    const events = ball.step(1 / 60);
+    if (events.includes('crossRight')) {
+      crossed = true;
+      crossData = ball.lastEdgeCross;
+      break;
+    }
+  }
+  assert.equal(crossed, true);
+  assert.ok(crossData && crossData.vx > 200);
+
+  const transferred = PetToyEngine.fromEdgeTransfer('left', crossData, { width: 800, height: 600 });
+  assert.ok(transferred.x <= 8);
+  assert.ok(transferred.vx > 200);
+});
+
+test('PetBehaviorEngine chases toy across window edge and emits crossRight', () => {
+  const engine = new PetBehaviorEngine({ width: 800, height: 600 }, { petSize: 120, movementSpeed: 150 });
+  engine.canCrossRight = true;
+  engine.setPosition(520, 0);
+  engine.chaseAcrossEdge('right');
+
+  let crossed = false;
+  for (let i = 0; i < 180; i++) {
+    const events = engine.step(1 / 60, null, null, 'ball');
+    if (events.includes('crossRight')) {
+      crossed = true;
+      break;
+    }
+  }
+  assert.equal(crossed, true);
+  assert.ok(engine.lastEdgeCross && engine.lastEdgeCross.vx > 100);
+});
+
+test('PetBehaviorEngine walking to open edge crosses instead of stopping idle', () => {
+  const engine = new PetBehaviorEngine({ width: 800, height: 600 }, { petSize: 120, movementSpeed: 150 });
+  engine.canCrossRight = true;
+  engine.setPosition(600, 0);
+  engine.state = 'walking';
+  engine.walkTargetX = engine.maxX;
+  engine.facing = 'right';
+
+  let crossed = false;
+  for (let i = 0; i < 120; i++) {
+    const events = engine.step(1 / 60, null, null, 'ball');
+    if (events.includes('crossRight')) {
+      crossed = true;
+      break;
+    }
+  }
+  assert.equal(crossed, true);
+});

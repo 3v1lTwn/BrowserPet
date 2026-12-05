@@ -1,4 +1,4 @@
-import { findAdjacentBrowserWindow } from './shared/windowRouter.js';
+import { findAdjacentBrowserWindows } from './shared/windowRouter.js';
 
 const api = typeof browser !== 'undefined' ? browser : chrome;
 
@@ -83,6 +83,20 @@ async function sendToTabSafe(tab, message) {
   }
 }
 
+async function findTransferTarget(senderWindowId, side) {
+  const allWindows = await api.windows.getAll({ populate: true, windowTypes: ['normal'] });
+  const sourceWin = allWindows.find(w => w.id === senderWindowId);
+  if (!sourceWin) return null;
+  const candidates = findAdjacentBrowserWindows(sourceWin, allWindows, side);
+  for (const win of candidates) {
+    const targetTab = (win.tabs || []).find(t => t.active);
+    if (targetTab && isInjectableUrl(targetTab.url)) {
+      return { win, tab: targetTab };
+    }
+  }
+  return null;
+}
+
 async function claimOwnerWindow(newWindowId, activeTab = null) {
   const prevId = activeOwnerWindowId;
   activeOwnerWindowId = newWindowId;
@@ -134,11 +148,14 @@ api.runtime.onStartup.addListener(() => {
   injectAllOpenTabs();
 });
 
-// Immediately show the pet on whichever tab the user switches to!
+// Immediately show the pet on whichever tab the user switches to in the owner window (or newly focused window)
 api.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
   try {
     const tab = await api.tabs.get(tabId);
     if (!isInjectableUrl(tab.url)) return;
+    if (Date.now() - lastEdgeCrossAt < 2000 && activeOwnerWindowId !== null && windowId !== activeOwnerWindowId) {
+      return;
+    }
     await claimOwnerWindow(windowId, tab);
   } catch {
     // ignore
@@ -156,7 +173,7 @@ api.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 // When user focuses another browser window, bring the pet there (unless it just crossed side-by-side)
 api.windows.onFocusChanged.addListener(async (winId) => {
   if (winId === api.windows.WINDOW_ID_NONE) return;
-  if (Date.now() - lastEdgeCrossAt < 4000) return;
+  if (Date.now() - lastEdgeCrossAt < 5000) return;
   try {
     const win = await api.windows.get(winId, { populate: true });
     const activeTab = (win.tabs || []).find(t => t.active);
@@ -182,8 +199,28 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const senderWindowId = sender?.tab?.windowId ?? null;
     const senderIsActiveTab = sender?.tab?.active !== false;
 
+    if (msg.type === 'GET_NEIGHBOR_WINDOWS' && senderWindowId !== null) {
+      try {
+        const leftTarget = await findTransferTarget(senderWindowId, 'left');
+        const rightTarget = await findTransferTarget(senderWindowId, 'right');
+        sendResponse({ hasLeft: Boolean(leftTarget), hasRight: Boolean(rightTarget) });
+      } catch {
+        sendResponse({ hasLeft: false, hasRight: false });
+      }
+      return;
+    }
+
     if (msg.type === 'PET_TAB_VISIBLE' && senderWindowId !== null) {
-      if (Date.now() - lastEdgeCrossAt > 2500) {
+      const ownerId = await ensureActiveOwnerWindow();
+      let isFocused = false;
+      try {
+        const win = await api.windows.get(senderWindowId);
+        isFocused = Boolean(win && win.focused);
+      } catch {
+        isFocused = false;
+      }
+
+      if (ownerId === null || (isFocused && Date.now() - lastEdgeCrossAt > 2500)) {
         const prevId = activeOwnerWindowId;
         activeOwnerWindowId = senderWindowId;
         if (prevId !== null && prevId !== senderWindowId) {
@@ -197,7 +234,8 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
         }
       }
-      sendResponse({ ok: true });
+      const isOwner = senderIsActiveTab && senderWindowId === activeOwnerWindowId;
+      sendResponse({ ok: true, isOwner });
       return;
     }
 
@@ -211,18 +249,30 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return;
     }
 
-    if (msg.type === 'PET_EDGE_CROSS' && senderWindowId !== null) {
-      const allWindows = await api.windows.getAll({ populate: true, windowTypes: ['normal'] });
-      const sourceWin = allWindows.find(w => w.id === senderWindowId);
-      const targetWin = findAdjacentBrowserWindow(sourceWin, allWindows, msg.side);
-
-      if (!targetWin) {
+    if (msg.type === 'TOY_EDGE_CROSS' && senderWindowId !== null) {
+      const target = await findTransferTarget(senderWindowId, msg.side);
+      if (!target) {
         sendResponse({ transferred: false });
         return;
       }
+      const enterMsg = {
+        type: 'TOY_ENTER_FROM_EDGE',
+        enterSide: msg.side === 'right' ? 'left' : 'right',
+        toy: msg.toy || {}
+      };
+      const ok = await sendToTabSafe(target.tab, enterMsg);
+      if (ok) {
+        lastEdgeCrossAt = Date.now();
+        sendResponse({ transferred: true, targetWindowId: target.win.id });
+      } else {
+        sendResponse({ transferred: false });
+      }
+      return;
+    }
 
-      const targetTab = (targetWin.tabs || []).find(t => t.active);
-      if (!targetTab || !isInjectableUrl(targetTab.url)) {
+    if (msg.type === 'PET_EDGE_CROSS' && senderWindowId !== null) {
+      const target = await findTransferTarget(senderWindowId, msg.side);
+      if (!target) {
         sendResponse({ transferred: false });
         return;
       }
@@ -231,14 +281,15 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         type: 'PET_ENTER_FROM_EDGE',
         enterSide: msg.side === 'right' ? 'left' : 'right',
         yFromBottom: msg.yFromBottom ?? 0,
-        vx: msg.vx ?? 150
+        vx: msg.vx ?? 150,
+        vy: msg.vy ?? 0
       };
 
-      const ok = await sendToTabSafe(targetTab, enterMsg);
+      const ok = await sendToTabSafe(target.tab, enterMsg);
       if (ok) {
-        activeOwnerWindowId = targetWin.id;
+        activeOwnerWindowId = target.win.id;
         lastEdgeCrossAt = Date.now();
-        sendResponse({ transferred: true, targetWindowId: targetWin.id });
+        sendResponse({ transferred: true, targetWindowId: target.win.id });
       } else {
         sendResponse({ transferred: false });
       }

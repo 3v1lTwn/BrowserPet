@@ -117,6 +117,34 @@
       this.catchCooldown = 0;
       this.batCount = 0;
       this.maxBats = 4;
+      this.canCrossLeft = false;
+      this.canCrossRight = false;
+      this.lastEdgeCross = null;
+    }
+    static fromEdgeTransfer(enterSide, data, bounds) {
+      const radius = Math.max(10, data?.radius || 18);
+      const maxX = Math.max(0, (bounds.width || 800) - radius * 2);
+      const maxY = Math.max(0, (bounds.height || 600) - radius * 2);
+      const x = enterSide === 'left' ? 4 : Math.max(0, maxX - 4);
+      const y = clamp(data?.y ?? 20, 0, maxY);
+      const speedX = Math.max(120, Math.abs(data?.vx ?? 220));
+      const vx = enterSide === 'left' ? speedX : -speedX;
+      const vy = Number.isFinite(data?.vy) ? data.vy : 80;
+      const toy = new PetToyEngine(data?.kind || 'ball', x, y, vx, vy, bounds, radius);
+      toy.batCount = Math.max(0, Number(data?.batCount) || 0);
+      toy.lifetime = Math.max(0, Number(data?.lifetime) || 0);
+      return toy;
+    }
+    bounceFromEdge(side) {
+      const maxX = Math.max(0, this.bounds.width - this.radius * 2);
+      if (side === 'left') {
+        this.x = 0;
+        this.vx = Math.abs(this.vx) * 0.72;
+      } else if (side === 'right') {
+        this.x = maxX;
+        this.vx = -Math.abs(this.vx) * 0.72;
+      }
+      this.lastEdgeCross = null;
     }
     get center() {
       return { x: this.x + this.radius, y: this.y + this.radius };
@@ -144,13 +172,42 @@
       const restitution = this.kind === 'ball' ? 0.68 : 0.25;
       const friction = this.kind === 'ball' ? 0.992 : 0.92;
       const maxX = Math.max(0, this.bounds.width - this.radius * 2);
+      this.lastEdgeCross = null;
 
       if (this.x <= 0) {
         this.x = 0;
-        this.vx = Math.abs(this.vx) * 0.72;
+        if (this.canCrossLeft && this.vx < -20) {
+          this.lastEdgeCross = {
+            side: 'left',
+            y: this.y,
+            vx: this.vx,
+            vy: this.vy,
+            kind: this.kind,
+            radius: this.radius,
+            batCount: this.batCount,
+            lifetime: this.lifetime
+          };
+          events.push('crossLeft');
+        } else {
+          this.vx = Math.abs(this.vx) * 0.72;
+        }
       } else if (this.x >= maxX) {
         this.x = maxX;
-        this.vx = -Math.abs(this.vx) * 0.72;
+        if (this.canCrossRight && this.vx > 20) {
+          this.lastEdgeCross = {
+            side: 'right',
+            y: this.y,
+            vx: this.vx,
+            vy: this.vy,
+            kind: this.kind,
+            radius: this.radius,
+            batCount: this.batCount,
+            lifetime: this.lifetime
+          };
+          events.push('crossRight');
+        } else {
+          this.vx = -Math.abs(this.vx) * 0.72;
+        }
       }
 
       let landed = false;
@@ -277,6 +334,10 @@
       this.walkTargetX = null;
       this.roamSpeedMultiplier = 1;
       this.idleStreak = 0;
+      this.canCrossLeft = false;
+      this.canCrossRight = false;
+      this.pendingCrossDirection = null;
+      this.lastEdgeCross = null;
       this.rngState = (opts.seed || 0x5eedcafe) >>> 0;
       if (this.rngState === 0) this.rngState = 1;
     }
@@ -299,19 +360,37 @@
       this.y = clamp(y, 0, this.maxY);
     }
 
-    enterFromEdge(side, yFromBottom, vx) {
+    enterFromEdge(side, yFromBottom, vx, vy = 0) {
       this.y = clamp(yFromBottom || 0, 0, this.maxY);
       this.x = side === 'left' ? 4 : Math.max(0, this.maxX - 4);
       this.facing = side === 'left' ? 'right' : 'left';
-      const speed = Math.max(this.movementSpeed * 0.85, Math.abs(vx || 0));
+      const speed = Math.max(this.movementSpeed * 0.9, Math.abs(vx || 0));
       this.vx = side === 'left' ? speed : -speed;
-      this.vy = 0;
-      this.state = 'walking';
-      this.walkTargetX = side === 'left'
-        ? Math.min(this.maxX, this.bounds.width * 0.45)
-        : Math.max(0, this.bounds.width * 0.55 - this.petSize);
+      this.vy = Number.isFinite(vy) ? vy : 0;
+      this.pendingCrossDirection = null;
+      this.lastEdgeCross = null;
       this.pendingClimbSurface = null;
       this.climbingTargetY = null;
+      if (this.y > 4 || this.vy > 20) {
+        this.state = 'falling';
+        this.walkTargetX = null;
+      } else {
+        this.y = 0;
+        this.state = 'walking';
+        this.walkTargetX = side === 'left'
+          ? Math.min(this.maxX, Math.max(this.petSize * 1.2, this.bounds.width * 0.45))
+          : Math.max(0, Math.min(this.maxX - this.petSize * 1.2, this.bounds.width * 0.55 - this.petSize));
+      }
+    }
+
+    chaseAcrossEdge(side) {
+      if (side !== 'left' && side !== 'right') return;
+      if (this.state === 'sleeping') this.wakeUp();
+      if (this.state === 'dragged' || this.state === 'climbing') return;
+      this.pendingCrossDirection = side;
+      this.facing = side;
+      this.state = 'chasingCursor';
+      this.walkTargetX = side === 'left' ? 0 : this.maxX;
     }
 
     handleClick() {
@@ -407,6 +486,7 @@
       const events = [];
       const prevX = this.x;
       const prevVx = this.vx;
+      this.lastEdgeCross = null;
 
       this.animationPhase += dt;
       if (this.dropThroughTimer > 0) this.dropThroughTimer = Math.max(0, this.dropThroughTimer - dt);
@@ -459,8 +539,12 @@
           this._stepFalling(dt, events);
         } else {
           this.y = supportY;
-          if (toy) this._stepChasingToy(dt, toy, toyKind, support, events);
-          else this._stepGrounded(dt, cursor, support);
+          if (toy) {
+            this.pendingCrossDirection = null;
+            this._stepChasingToy(dt, toy, toyKind, support, events);
+          } else {
+            this._stepGrounded(dt, cursor, support, events);
+          }
         }
       }
 
@@ -476,8 +560,25 @@
       this.x += this.vx * dt;
       this.y += this.vy * dt;
 
-      if (this.x <= 0) { this.x = 0; this.vx = Math.abs(this.vx) * 0.45; this.facing = 'right'; }
-      else if (this.x >= this.maxX) { this.x = this.maxX; this.vx = -Math.abs(this.vx) * 0.45; this.facing = 'left'; }
+      if (this.x <= 0) {
+        this.x = 0;
+        if (this.canCrossLeft && this.vx < -20 && !this.pendingClimbSurface) {
+          this.lastEdgeCross = { side: 'left', y: this.y, vx: this.vx, vy: this.vy };
+          events.push('crossLeft');
+        } else {
+          this.vx = Math.abs(this.vx) * 0.45;
+          this.facing = 'right';
+        }
+      } else if (this.x >= this.maxX) {
+        this.x = this.maxX;
+        if (this.canCrossRight && this.vx > 20 && !this.pendingClimbSurface) {
+          this.lastEdgeCross = { side: 'right', y: this.y, vx: this.vx, vy: this.vy };
+          events.push('crossRight');
+        } else {
+          this.vx = -Math.abs(this.vx) * 0.45;
+          this.facing = 'left';
+        }
+      }
 
       if (this.y >= this.maxY) {
         this.y = this.maxY;
@@ -648,9 +749,43 @@
       }
     }
 
-    _stepGrounded(dt, cursor, support) {
+    _stepGrounded(dt, cursor, support, events = []) {
       const minBX = support ? Math.max(0, support.x) : 0;
       const maxBX = support ? Math.min(this.maxX, Math.max(support.x, support.x + support.width - this.petSize)) : this.maxX;
+
+      // Chasing a toy that just crossed into the adjacent browser window!
+      if (this.pendingCrossDirection) {
+        const dirSide = this.pendingCrossDirection;
+        const canCross = dirSide === 'left' ? this.canCrossLeft : this.canCrossRight;
+        if (!canCross) {
+          this.pendingCrossDirection = null;
+        } else {
+          if (support && this.y > 2) {
+            this._triggerDrop(dirSide === 'left' ? 0 : this.bounds.width);
+            return;
+          }
+          const dir = dirSide === 'left' ? -1 : 1;
+          this.state = 'chasingCursor';
+          this.facing = dirSide;
+          this.vx = moveToward(this.vx, dir * this.movementSpeed * 1.48, CHASE_ACCEL * dt);
+          this.x += this.vx * dt;
+          if (dirSide === 'left' && this.x <= 3) {
+            this.x = 0;
+            this.lastEdgeCross = { side: 'left', y: this.y, vx: Math.min(this.vx, -this.movementSpeed * 1.2), vy: 0 };
+            this.pendingCrossDirection = null;
+            events.push('crossLeft');
+            return;
+          }
+          if (dirSide === 'right' && this.x >= this.maxX - 3) {
+            this.x = this.maxX;
+            this.lastEdgeCross = { side: 'right', y: this.y, vx: Math.max(this.vx, this.movementSpeed * 1.2), vy: 0 };
+            this.pendingCrossDirection = null;
+            events.push('crossRight');
+            return;
+          }
+          return;
+        }
+      }
 
       if (this.behaviorMode === 'stayPut') {
         this.state = 'idle';
@@ -690,16 +825,31 @@
         const targetX = clamp(this.walkTargetX, minBX, maxBX);
         const dx = targetX - this.x;
         const dist = Math.abs(dx);
+        const wantsLeftCross = !support && this.canCrossLeft && targetX <= 4 && this.x > 0;
+        const wantsRightCross = !support && this.canCrossRight && targetX >= this.maxX - 4 && this.x < this.maxX;
         const arrival = Math.max(3, Math.abs(this.vx) * dt * 1.15);
         if (dist <= arrival) {
           this.x = targetX;
+          if (!support && this.canCrossLeft && targetX <= 4) {
+            const crossVx = Math.min(this.vx, -this.movementSpeed * 0.9);
+            this.lastEdgeCross = { side: 'left', y: this.y, vx: crossVx, vy: 0 };
+            events.push('crossLeft');
+            return;
+          }
+          if (!support && this.canCrossRight && targetX >= this.maxX - 4) {
+            const crossVx = Math.max(this.vx, this.movementSpeed * 0.9);
+            this.lastEdgeCross = { side: 'right', y: this.y, vx: crossVx, vy: 0 };
+            events.push('crossRight');
+            return;
+          }
           this.squashY = 0.96;
           this._enterIdle();
         } else {
           const dir = dx > 0 ? 1 : -1;
           this.facing = dir > 0 ? 'right' : 'left';
           const cruise = this.movementSpeed * this.roamSpeedMultiplier;
-          const braking = Math.sqrt(2 * WALK_DECEL * dist);
+          // Don't brake when walking off an open edge into an adjacent browser window!
+          const braking = (wantsLeftCross || wantsRightCross) ? cruise : Math.sqrt(2 * WALK_DECEL * dist);
           const targetVx = dir * Math.min(cruise, Math.max(20, braking));
           const rate = (Math.abs(targetVx) >= Math.abs(this.vx) && this.vx * targetVx >= 0) ? WALK_ACCEL : WALK_DECEL;
           this.vx = moveToward(this.vx, targetVx, rate * dt);
@@ -871,6 +1021,20 @@
     _pickWalkTarget(minBX, maxBX) {
       const span = maxBX - minBX;
       if (span <= 20) { this._enterIdle(); return; }
+      const onFloor = this.y <= 2 && minBX <= 2 && maxBX >= this.maxX - 2;
+      // When an adjacent browser window exists, frequently walk straight off the edge to visit it!
+      if (onFloor && (this.canCrossLeft || this.canCrossRight) && this.nextRand() < 0.40) {
+        if (this.canCrossLeft && this.canCrossRight) {
+          this.walkTargetX = this.nextRand() < 0.5 ? 0 : this.maxX;
+        } else {
+          this.walkTargetX = this.canCrossRight ? this.maxX : 0;
+        }
+        this.roamSpeedMultiplier = 0.90 + this.nextRand() * 0.25;
+        this.facing = this.walkTargetX >= this.x ? 'right' : 'left';
+        this.state = 'walking';
+        this.stateTimer = 0;
+        return;
+      }
       let cand = minBX + this.nextRand() * span;
       if (Math.abs(cand - this.x) < Math.min(80, span * 0.4)) {
         const mid = (minBX + maxBX) * 0.5;

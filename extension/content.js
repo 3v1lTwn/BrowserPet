@@ -12,8 +12,12 @@
   let settings = sanitizeSettings(DEFAULT_SETTINGS);
   let activePetProfile = { id: 'builtin-mochi', name: 'Mochi', isBuiltIn: true, poses: null };
   let poseImages = {};
-  let isWindowOwner = true;
+  let isWindowOwner = false;
   let edgeCrossCooldown = 0;
+  let toyCrossCooldown = 0;
+  let petCrossingInFlight = false;
+  let toyCrossingInFlight = false;
+  let neighborState = { hasLeft: false, hasRight: false };
 
   // Shadow DOM host so page CSS never interferes with BrowserPet
   const host = document.createElement('div');
@@ -111,13 +115,37 @@
     }
   }
 
+  function applyNeighborState() {
+    const enabled = settings.crossBrowserWindows !== false;
+    engine.canCrossLeft = enabled && neighborState.hasLeft;
+    engine.canCrossRight = enabled && neighborState.hasRight;
+    if (activeToy) {
+      activeToy.canCrossLeft = enabled && neighborState.hasLeft;
+      activeToy.canCrossRight = enabled && neighborState.hasRight;
+    }
+  }
+
+  async function refreshNeighbors() {
+    if (!isExtensionAlive()) return;
+    try {
+      const resp = await api.runtime.sendMessage({ type: 'GET_NEIGHBOR_WINDOWS' });
+      if (resp) {
+        neighborState = { hasLeft: Boolean(resp.hasLeft), hasRight: Boolean(resp.hasRight) };
+        applyNeighborState();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   function spawnToy(kind) {
     const startX = Math.max(60, Math.min(viewW - 60, viewW * 0.5 + (Math.random() - 0.5) * 280));
     const startY = kind === 'ball' ? viewH * 0.65 : viewH * 0.50;
-    const vx = kind === 'ball' ? (Math.random() > 0.5 ? 240 : -240) : 0;
+    const vx = kind === 'ball' ? (Math.random() > 0.5 ? 260 : -260) : 0;
     const vy = kind === 'ball' ? 140 : 0;
     activeToy = new PetToyEngine(kind, startX, startY, vx, vy, { width: viewW, height: viewH });
     activeToy.perchSurfaces = engine.perchSurfaces;
+    applyNeighborState();
   }
 
   function emitParticles(events) {
@@ -155,7 +183,7 @@
     const y = e.clientY;
     cursorPhys = { x, y: viewH - y };
 
-    if (!isWindowOwner || !settings.isVisible) return;
+    if (!settings.isVisible) return;
 
     const now = performance.now() / 1000;
     if (isDraggingToy && activeToy) {
@@ -164,6 +192,7 @@
       activeToy.updateDrag(x - activeToy.radius, viewH - y - activeToy.radius, dt);
       return;
     }
+    if (!isWindowOwner) return;
     if (isDraggingPet) {
       const dt = Math.max(0.004, now - lastDragTime);
       lastDragTime = now;
@@ -181,7 +210,7 @@
   };
 
   const onMouseDown = (e) => {
-    if (e.button !== 0 || !isWindowOwner || !settings.isVisible) return;
+    if (e.button !== 0 || !settings.isVisible) return;
     const x = e.clientX;
     const y = e.clientY;
     const tRect = toyScreenRect();
@@ -192,6 +221,7 @@
       e.preventDefault();
       return;
     }
+    if (!isWindowOwner) return;
     const pRect = petScreenRect();
     if (hitRect(pRect, x, y)) {
       isDraggingPet = true;
@@ -222,36 +252,97 @@
   window.addEventListener('mousedown', onMouseDown);
   window.addEventListener('mouseup', onMouseUp);
 
-  // Side-by-side browser window crossing!
-  async function tryCrossBrowserWindow(side) {
-    if (!settings.crossBrowserWindows || edgeCrossCooldown > 0) return;
-    edgeCrossCooldown = 1.2;
+  // Side-by-side & multi-monitor browser window crossing for Pet and Toy!
+  async function tryCrossBrowserWindow(side, edgeData) {
+    if (!settings.crossBrowserWindows || edgeCrossCooldown > 0 || petCrossingInFlight) return;
+    petCrossingInFlight = true;
+    edgeCrossCooldown = 0.7;
     try {
       const resp = await api.runtime.sendMessage({
         type: 'PET_EDGE_CROSS',
         side,
-        yFromBottom: engine.y,
-        vx: engine.vx
+        yFromBottom: edgeData ? edgeData.y : engine.y,
+        vx: edgeData ? edgeData.vx : engine.vx,
+        vy: edgeData ? edgeData.vy : engine.vy
       });
       if (resp && resp.transferred) {
         isWindowOwner = false;
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        engine.pendingCrossDirection = null;
+        if (!activeToy) ctx.clearRect(0, 0, canvas.width, canvas.height);
+      } else {
+        // Fallback: turn around cleanly inside this window
+        engine.pendingCrossDirection = null;
+        engine.facing = side === 'left' ? 'right' : 'left';
+        engine.vx = side === 'left' ? Math.abs(engine.vx) * 0.5 : -Math.abs(engine.vx) * 0.5;
+        engine.state = 'idle';
+        engine.walkTargetX = null;
       }
     } catch {
       // ignore if extension reloaded
+    } finally {
+      petCrossingInFlight = false;
+    }
+  }
+
+  async function tryCrossToy(side, edgeData) {
+    if (!settings.crossBrowserWindows || toyCrossCooldown > 0 || toyCrossingInFlight || !activeToy) {
+      if (activeToy) activeToy.bounceFromEdge(side);
+      return;
+    }
+    toyCrossingInFlight = true;
+    toyCrossCooldown = 0.35;
+    const toySnapshot = edgeData || {
+      y: activeToy.y,
+      vx: activeToy.vx,
+      vy: activeToy.vy,
+      kind: activeToy.kind,
+      radius: activeToy.radius,
+      batCount: activeToy.batCount,
+      lifetime: activeToy.lifetime
+    };
+    try {
+      const resp = await api.runtime.sendMessage({
+        type: 'TOY_EDGE_CROSS',
+        side,
+        toy: toySnapshot
+      });
+      if (resp && resp.transferred) {
+        activeToy = null;
+        // Pet immediately chases the toy straight across into the neighboring browser window!
+        if (isWindowOwner && !isDraggingPet && engine.state !== 'sleeping') {
+          engine.chaseAcrossEdge(side);
+        }
+      } else if (activeToy) {
+        activeToy.bounceFromEdge(side);
+      }
+    } catch {
+      if (activeToy) activeToy.bounceFromEdge(side);
+    } finally {
+      toyCrossingInFlight = false;
     }
   }
 
   api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === 'PET_ENTER_FROM_EDGE') {
       isWindowOwner = true;
-      edgeCrossCooldown = 1.2;
-      engine.enterFromEdge(msg.enterSide, msg.yFromBottom, msg.vx);
+      edgeCrossCooldown = 0.55;
+      engine.enterFromEdge(msg.enterSide, msg.yFromBottom, msg.vx, msg.vy || 0);
+      refreshNeighbors();
+      sendResponse({ ok: true });
+      return true;
+    }
+    if (msg.type === 'TOY_ENTER_FROM_EDGE') {
+      toyCrossCooldown = 0.35;
+      activeToy = PetToyEngine.fromEdgeTransfer(msg.enterSide, msg.toy, { width: viewW, height: viewH });
+      activeToy.perchSurfaces = engine.perchSurfaces;
+      applyNeighborState();
+      refreshNeighbors();
       sendResponse({ ok: true });
       return true;
     }
     if (msg.type === 'PET_OWNERSHIP_CHANGED') {
       isWindowOwner = !!msg.isOwner;
+      if (isWindowOwner) refreshNeighbors();
       sendResponse({ ok: true });
       return true;
     }
@@ -261,7 +352,7 @@
       return true;
     }
     if (msg.type === 'SETTINGS_UPDATED') {
-      loadStorageState();
+      loadStorageState().then(applyNeighborState);
       sendResponse({ ok: true });
       return true;
     }
@@ -348,9 +439,9 @@
   function render() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, viewW, viewH);
-    if (!isWindowOwner || !settings.isVisible) return;
+    if (!settings.isVisible) return;
 
-    // Draw toy
+    // Draw toy (even while pet is still sprinting over from the neighboring window!)
     if (activeToy && activeToy.isActive) {
       const cx = activeToy.center.x;
       const cy = viewH - activeToy.center.y;
@@ -381,6 +472,9 @@
       }
       ctx.restore();
     }
+
+    // Draw pet only in the window that currently owns it
+    if (!isWindowOwner) return;
 
     // Draw pet
     const size = engine.petSize;
@@ -434,6 +528,7 @@
 
   let lastTs = performance.now();
   let lastScan = 0;
+  let lastNeighborCheck = 0;
   let rafId = 0;
   let aliveTimer = 0;
   let disposed = false;
@@ -452,9 +547,16 @@
       return;
     }
     if (!document.hidden && edgeCrossCooldown <= 0) {
-      isWindowOwner = true;
       await loadStorageState();
-      api.runtime.sendMessage({ type: 'PET_TAB_VISIBLE' }).catch(() => {});
+      try {
+        const resp = await api.runtime.sendMessage({ type: 'PET_TAB_VISIBLE' });
+        if (resp && typeof resp.isOwner === 'boolean') {
+          isWindowOwner = resp.isOwner;
+        }
+      } catch {
+        // ignore
+      }
+      refreshNeighbors();
     }
   };
 
@@ -490,35 +592,51 @@
     const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
     lastTs = ts;
     if (edgeCrossCooldown > 0) edgeCrossCooldown = Math.max(0, edgeCrossCooldown - dt);
+    if (toyCrossCooldown > 0) toyCrossCooldown = Math.max(0, toyCrossCooldown - dt);
 
-    if (isWindowOwner && settings.isVisible && !settings.isPaused && !document.hidden) {
-      if (ts - lastScan > 450) {
+    if (settings.isVisible && !settings.isPaused && !document.hidden) {
+      if ((isWindowOwner || activeToy) && ts - lastScan > 450) {
         lastScan = ts;
         scanDomPerches();
       }
+      if ((isWindowOwner || activeToy) && ts - lastNeighborCheck > 1400) {
+        lastNeighborCheck = ts;
+        refreshNeighbors();
+      }
+
+      // Step toy even if pet is still running over from the adjacent window
       if (activeToy) {
-        activeToy.step(dt);
-        if (!activeToy.isActive) activeToy = null;
-      }
-      const toyCenter = activeToy && activeToy.isActive ? activeToy.center : null;
-      const events = engine.step(dt, cursorPhys, toyCenter, activeToy ? activeToy.kind : 'ball');
-      emitParticles(events);
-      if (events.includes('caughtToy') && activeToy && activeToy.isActive) {
-        activeToy.handlePetCatch(engine.facing);
-      }
-
-      // Check side-by-side browser window crossing!
-      if (!isDraggingPet && engine.state !== 'climbing') {
-        if (engine.x <= 2 && engine.vx < -15) {
-          tryCrossBrowserWindow('left');
-        } else if (engine.x >= engine.maxX - 2 && engine.vx > 15) {
-          tryCrossBrowserWindow('right');
+        applyNeighborState();
+        const toyEvents = activeToy.step(dt);
+        if (toyEvents.includes('crossLeft')) {
+          tryCrossToy('left', activeToy.lastEdgeCross);
+        } else if (toyEvents.includes('crossRight')) {
+          tryCrossToy('right', activeToy.lastEdgeCross);
         }
+        if (activeToy && !activeToy.isActive) activeToy = null;
       }
 
-      for (let i = particles.length - 1; i >= 0; i--) {
-        particles[i].age += dt;
-        if (particles[i].age >= particles[i].maxAge) particles.splice(i, 1);
+      if (isWindowOwner) {
+        const toyCenter = activeToy && activeToy.isActive ? activeToy.center : null;
+        const events = engine.step(dt, cursorPhys, toyCenter, activeToy ? activeToy.kind : 'ball');
+        emitParticles(events);
+        if (events.includes('caughtToy') && activeToy && activeToy.isActive) {
+          activeToy.handlePetCatch(engine.facing);
+        }
+
+        // Handle side-by-side / multi-monitor browser window crossing!
+        if (!isDraggingPet && engine.state !== 'climbing') {
+          if (events.includes('crossLeft')) {
+            tryCrossBrowserWindow('left', engine.lastEdgeCross);
+          } else if (events.includes('crossRight')) {
+            tryCrossBrowserWindow('right', engine.lastEdgeCross);
+          }
+        }
+
+        for (let i = particles.length - 1; i >= 0; i--) {
+          particles[i].age += dt;
+          if (particles[i].age >= particles[i].maxAge) particles.splice(i, 1);
+        }
       }
     }
 
@@ -529,19 +647,24 @@
   // Listen directly to storage changes so newly imported pets & settings apply instantly
   api.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && (changes.settings || changes.pets)) {
-      loadStorageState();
+      loadStorageState().then(applyNeighborState);
     }
   });
 
-  // Whenever this tab becomes visible in front of the user, show the pet immediately!
+  // Whenever this tab becomes visible in front of the user, sync ownership & neighbors
   document.addEventListener('visibilitychange', onVisibilityChange);
 
   // Start immediately on the visible tab
   (async () => {
     await loadStorageState();
     if (!document.hidden) {
-      isWindowOwner = true;
-      api.runtime.sendMessage({ type: 'PET_TAB_VISIBLE' }).catch(() => {});
+      try {
+        const resp = await api.runtime.sendMessage({ type: 'PET_TAB_VISIBLE' });
+        isWindowOwner = resp ? Boolean(resp.isOwner) : true;
+      } catch {
+        isWindowOwner = true;
+      }
+      refreshNeighbors();
     }
     rafId = requestAnimationFrame(loop);
   })();
