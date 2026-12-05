@@ -49,6 +49,8 @@
   const engine = new PetBehaviorEngine({ width: viewW, height: viewH }, settings);
   const petting = new PettingDetector();
   let activeToy = null;
+  let exitingPet = null; // Smoothly slides the pet's remaining body off-screen during window crossing
+  let exitingToy = null; // Smoothly slides the toy off-screen during window crossing
   let particles = [];
   let cursorPhys = null;
   let isDraggingPet = false;
@@ -258,17 +260,38 @@
     petCrossingInFlight = true;
     edgeCrossCooldown = 0.7;
     try {
+      const crossVx = edgeData ? edgeData.vx : engine.vx;
+      const crossVy = edgeData ? edgeData.vy : engine.vy;
+      const crossY = edgeData ? edgeData.y : engine.y;
       const resp = await api.runtime.sendMessage({
         type: 'PET_EDGE_CROSS',
         side,
-        yFromBottom: edgeData ? edgeData.y : engine.y,
-        vx: edgeData ? edgeData.vx : engine.vx,
-        vy: edgeData ? edgeData.vy : engine.vy
+        yFromBottom: crossY,
+        vx: crossVx,
+        vy: crossVy,
+        gaitPhase: engine.gaitPhase,
+        animationPhase: engine.animationPhase
       });
       if (resp && resp.transferred) {
+        // Keep smoothly sliding the pet's body out of this window while its nose enters the neighbor!
+        const slideSpeed = Math.max(engine.movementSpeed * 0.9, Math.abs(crossVx || 0));
+        exitingPet = {
+          x: engine.x,
+          y: crossY,
+          vx: side === 'right' ? slideSpeed : -slideSpeed,
+          vy: crossVy || 0,
+          facing: side,
+          state: crossY > 4 || crossVy > 20 ? 'falling' : engine.state,
+          gaitPhase: engine.gaitPhase,
+          animationPhase: engine.animationPhase,
+          turnProgress: side === 'right' ? 1 : -1,
+          squashY: engine.squashY,
+          speedRatio: engine.speedRatio,
+          petSize: engine.petSize,
+          side
+        };
         isWindowOwner = false;
         engine.pendingCrossDirection = null;
-        if (!activeToy) ctx.clearRect(0, 0, canvas.width, canvas.height);
       } else {
         // Fallback: turn around cleanly inside this window
         engine.pendingCrossDirection = null;
@@ -307,6 +330,19 @@
         toy: toySnapshot
       });
       if (resp && resp.transferred) {
+        // Smoothly slide the ball off this window's edge while it enters the neighboring window!
+        const slideSpeed = Math.max(120, Math.abs(toySnapshot.vx || 220));
+        exitingToy = {
+          x: activeToy ? activeToy.x : (side === 'right' ? viewW - (toySnapshot.radius || 18) * 2 : 0),
+          y: toySnapshot.y,
+          vx: side === 'right' ? slideSpeed : -slideSpeed,
+          vy: toySnapshot.vy || 0,
+          radius: toySnapshot.radius || 18,
+          kind: toySnapshot.kind || 'ball',
+          rotation: toySnapshot.rotation || 0,
+          squashY: activeToy ? activeToy.squashY : 1,
+          side
+        };
         activeToy = null;
         // Pet immediately chases the toy straight across into the neighboring browser window!
         if (isWindowOwner && !isDraggingPet && engine.state !== 'sleeping') {
@@ -325,14 +361,19 @@
   api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === 'PET_ENTER_FROM_EDGE') {
       isWindowOwner = true;
+      exitingPet = null;
       edgeCrossCooldown = 0.55;
-      engine.enterFromEdge(msg.enterSide, msg.yFromBottom, msg.vx, msg.vy || 0);
+      engine.enterFromEdge(msg.enterSide, msg.yFromBottom, msg.vx, msg.vy || 0, {
+        gaitPhase: msg.gaitPhase,
+        animationPhase: msg.animationPhase
+      });
       refreshNeighbors();
       sendResponse({ ok: true });
       return true;
     }
     if (msg.type === 'TOY_ENTER_FROM_EDGE') {
       toyCrossCooldown = 0.35;
+      exitingToy = null;
       activeToy = PetToyEngine.fromEdgeTransfer(msg.enterSide, msg.toy, { width: viewW, height: viewH });
       activeToy.perchSurfaces = engine.perchSurfaces;
       applyNeighborState();
@@ -359,27 +400,27 @@
     return false;
   });
 
-  function selectPoseImage() {
+  function selectPoseImage(st = engine) {
     const get = (k) => (poseImages[k] && poseImages[k].complete && poseImages[k].naturalWidth > 0) ? poseImages[k] : null;
     const fallback = get('idle') || Object.values(poseImages).find(im => im.complete && im.naturalWidth > 0) || null;
-    if (engine.state === 'sleeping') return get('sleeping') || fallback;
-    if (engine.state === 'eating') return get('eating') || get('happy') || fallback;
-    if (engine.state === 'happy') return get('happy') || get('jump') || fallback;
-    if (engine.state === 'falling' || engine.state === 'dragged') return get('jump') || get('happy') || fallback;
-    if (engine.state === 'walking' || engine.state === 'chasingCursor' || engine.state === 'climbing') {
-      if (engine.state === 'chasingCursor' && engine.speedRatio > 1.2 && get('run1') && get('run2')) {
-        return Math.floor(engine.gaitPhase * 2) % 2 === 0 ? get('run1') : get('run2');
+    if (st.state === 'sleeping') return get('sleeping') || fallback;
+    if (st.state === 'eating') return get('eating') || get('happy') || fallback;
+    if (st.state === 'happy') return get('happy') || get('jump') || fallback;
+    if (st.state === 'falling' || st.state === 'dragged') return get('jump') || get('happy') || fallback;
+    if (st.state === 'walking' || st.state === 'chasingCursor' || st.state === 'climbing') {
+      if (st.state === 'chasingCursor' && st.speedRatio > 1.2 && get('run1') && get('run2')) {
+        return Math.floor(st.gaitPhase * 2) % 2 === 0 ? get('run1') : get('run2');
       }
       const frames = ['walk1', 'walk2', 'walk3', 'walk4'].map(get).filter(Boolean);
-      if (frames.length) return frames[Math.floor((engine.gaitPhase % 1) * frames.length) % frames.length];
+      if (frames.length) return frames[Math.floor((st.gaitPhase % 1) * frames.length) % frames.length];
     }
     return fallback;
   }
 
-  function drawMochi(size) {
+  function drawMochi(size, st = engine) {
     const w = size, h = size;
     // Tail
-    const wag = Math.sin(engine.animationPhase * (engine.state === 'happy' ? 12 : 4)) * w * 0.08;
+    const wag = Math.sin(st.animationPhase * (st.state === 'happy' ? 12 : 4)) * w * 0.08;
     ctx.strokeStyle = '#d07d3a';
     ctx.lineWidth = Math.max(5, w * 0.075);
     ctx.lineCap = 'round';
@@ -404,8 +445,8 @@
     ctx.fill();
 
     // Paws
-    const stride = (engine.state === 'walking' || engine.state === 'chasingCursor' || engine.state === 'climbing')
-      ? Math.sin(engine.gaitPhase * Math.PI * 2) * w * 0.07 : 0;
+    const stride = (st.state === 'walking' || st.state === 'chasingCursor' || st.state === 'climbing')
+      ? Math.sin(st.gaitPhase * Math.PI * 2) * w * 0.07 : 0;
     ctx.beginPath(); ctx.ellipse(w * 0.33 + stride, h * 0.86, w * 0.07, h * 0.055, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     ctx.beginPath(); ctx.ellipse(w * 0.60 - stride, h * 0.86, w * 0.07, h * 0.055, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 
@@ -417,8 +458,8 @@
     ctx.beginPath(); ctx.ellipse(hx, hy, hr, hr * 0.88, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 
     // Eyes
-    const sleeping = engine.state === 'sleeping';
-    const blink = !sleeping && (engine.animationPhase % 4.2) > 4.05;
+    const sleeping = st.state === 'sleeping';
+    const blink = !sleeping && (st.animationPhase % 4.2) > 4.05;
     if (sleeping || blink) {
       ctx.beginPath();
       ctx.moveTo(hx - hr * 0.30, hy - 2); ctx.lineTo(hx - hr * 0.06, hy - 2);
@@ -436,52 +477,44 @@
     ctx.beginPath(); ctx.ellipse(hx + hr * 0.12, hy + hr * 0.16, hr * 0.10, hr * 0.07, 0, 0, Math.PI * 2); ctx.fill();
   }
 
-  function render() {
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, viewW, viewH);
-    if (!settings.isVisible) return;
-
-    // Draw toy (even while pet is still sprinting over from the neighboring window!)
-    if (activeToy && activeToy.isActive) {
-      const cx = activeToy.center.x;
-      const cy = viewH - activeToy.center.y;
-      const r = activeToy.radius;
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(activeToy.rotation);
-      ctx.scale(1 / Math.sqrt(activeToy.squashY), activeToy.squashY);
-      if (activeToy.kind === 'ball') {
-        const g = ctx.createRadialGradient(-r * 0.3, -r * 0.3, r * 0.1, 0, 0, r);
-        g.addColorStop(0, '#e1ff5f');
-        g.addColorStop(1, '#7ebc16');
-        ctx.fillStyle = g;
-        ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-        ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.moveTo(-r * 0.45, -r * 0.8); ctx.quadraticCurveTo(r * 0.2, 0, -r * 0.45, r * 0.8); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(r * 0.45, -r * 0.8); ctx.quadraticCurveTo(-r * 0.2, 0, r * 0.45, r * 0.8); ctx.stroke();
-      } else {
-        ctx.fillStyle = '#d9984a';
-        ctx.strokeStyle = '#8a561e';
-        ctx.lineWidth = 1.5;
-        const k = r * 0.42;
-        for (const [bx, by] of [[-r * 0.7, -k * 0.5], [-r * 0.7, k * 0.5], [r * 0.7, -k * 0.5], [r * 0.7, k * 0.5]]) {
-          ctx.beginPath(); ctx.arc(bx, by, k, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-        }
-        ctx.fillRect(-r * 0.7, -k * 0.6, r * 1.4, k * 1.2);
+  function drawToyInstance(toy) {
+    const cx = toy.x + toy.radius;
+    const cy = viewH - (toy.y + toy.radius);
+    const r = toy.radius;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(toy.rotation || 0);
+    const sy = Math.max(0.65, Math.min(1.3, toy.squashY || 1));
+    ctx.scale(1 / Math.sqrt(sy), sy);
+    if (toy.kind === 'ball') {
+      const g = ctx.createRadialGradient(-r * 0.3, -r * 0.3, r * 0.1, 0, 0, r);
+      g.addColorStop(0, '#e1ff5f');
+      g.addColorStop(1, '#7ebc16');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(-r * 0.45, -r * 0.8); ctx.quadraticCurveTo(r * 0.2, 0, -r * 0.45, r * 0.8); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(r * 0.45, -r * 0.8); ctx.quadraticCurveTo(-r * 0.2, 0, r * 0.45, r * 0.8); ctx.stroke();
+    } else {
+      ctx.fillStyle = '#d9984a';
+      ctx.strokeStyle = '#8a561e';
+      ctx.lineWidth = 1.5;
+      const k = r * 0.42;
+      for (const [bx, by] of [[-r * 0.7, -k * 0.5], [-r * 0.7, k * 0.5], [r * 0.7, -k * 0.5], [r * 0.7, k * 0.5]]) {
+        ctx.beginPath(); ctx.arc(bx, by, k, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       }
-      ctx.restore();
+      ctx.fillRect(-r * 0.7, -k * 0.6, r * 1.4, k * 1.2);
     }
+    ctx.restore();
+  }
 
-    // Draw pet only in the window that currently owns it
-    if (!isWindowOwner) return;
+  function drawPetInstance(st) {
+    const size = st.petSize;
+    const left = st.x;
+    const top = viewH - (st.y + size);
 
-    // Draw pet
-    const size = engine.petSize;
-    const left = engine.x;
-    const top = viewH - (engine.y + size);
-
-    if (engine.state !== 'dragged' && engine.state !== 'climbing') {
+    if (st.state !== 'dragged' && st.state !== 'climbing') {
       const sg = ctx.createRadialGradient(left + size * 0.5, top + size - 5, 4, left + size * 0.5, top + size - 5, size * 0.3);
       sg.addColorStop(0, 'rgba(0,0,0,0.32)');
       sg.addColorStop(1, 'rgba(0,0,0,0)');
@@ -491,39 +524,61 @@
       ctx.fill();
     }
 
-    const t = Math.max(0, Math.min(1, (engine.turnProgress + 1) * 0.5));
+    const t = Math.max(0, Math.min(1, (st.turnProgress + 1) * 0.5));
     const smooth = t * t * (3 - 2 * t);
     let turnSX = -1 + 2 * smooth;
     if (Math.abs(turnSX) < 0.08) turnSX = turnSX >= 0 ? 0.08 : -0.08;
-    const sy = Math.max(0.72, Math.min(1.32, engine.squashY));
+    const sy = Math.max(0.72, Math.min(1.32, st.squashY));
     const sx = (1 / Math.sqrt(sy)) * turnSX;
-    const bob = (engine.state === 'walking' || engine.state === 'chasingCursor')
-      ? -Math.abs(Math.sin(engine.gaitPhase * Math.PI * 2)) * 3.5 : 0;
+    const bob = (st.state === 'walking' || st.state === 'chasingCursor')
+      ? -Math.abs(Math.sin(st.gaitPhase * Math.PI * 2)) * 3.5 : 0;
 
     ctx.save();
     ctx.translate(left + size * 0.5, top + size + bob);
-    if (engine.state === 'climbing') {
+    if (st.state === 'climbing') {
       ctx.translate(0, -size * 0.5);
-      ctx.rotate(((engine.facing === 'right' ? -52 : 52) * Math.PI) / 180);
+      ctx.rotate(((st.facing === 'right' ? -52 : 52) * Math.PI) / 180);
       ctx.translate(0, size * 0.5);
     }
     ctx.scale(sx, sy);
     ctx.translate(-size * 0.5, -size);
 
-    const sprite = activePetProfile.isBuiltIn ? null : selectPoseImage();
+    const sprite = activePetProfile.isBuiltIn ? null : selectPoseImage(st);
     if (sprite) ctx.drawImage(sprite, 0, 0, size, size);
-    else drawMochi(size);
+    else drawMochi(size, st);
     ctx.restore();
+  }
+
+  function render() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, viewW, viewH);
+    if (!settings.isVisible) return;
+
+    // Draw toy (active or smoothly sliding out of this window)
+    if (activeToy && activeToy.isActive) {
+      drawToyInstance(activeToy);
+    } else if (exitingToy) {
+      drawToyInstance(exitingToy);
+    }
+
+    // Draw pet (owned or smoothly sliding out of this window)
+    if (isWindowOwner) {
+      drawPetInstance(engine);
+    } else if (exitingPet) {
+      drawPetInstance(exitingPet);
+    }
 
     // Draw particles
-    ctx.font = '20px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    for (const p of particles) {
-      const prog = Math.min(1, p.age / p.maxAge);
-      ctx.globalAlpha = 1 - prog;
-      ctx.fillText(p.sym, p.x, p.y - prog * 44);
+    if (particles.length) {
+      ctx.font = '20px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      for (const p of particles) {
+        const prog = Math.min(1, p.age / p.maxAge);
+        ctx.globalAlpha = 1 - prog;
+        ctx.fillText(p.sym, p.x, p.y - prog * 44);
+      }
+      ctx.globalAlpha = 1;
     }
-    ctx.globalAlpha = 1;
   }
 
   let lastTs = performance.now();
@@ -602,6 +657,32 @@
       if ((isWindowOwner || activeToy) && ts - lastNeighborCheck > 1400) {
         lastNeighborCheck = ts;
         refreshNeighbors();
+      }
+
+      // Step smooth exit slides for pet & toy crossing out of this window
+      if (exitingToy) {
+        exitingToy.vy -= 1350 * dt;
+        exitingToy.x += exitingToy.vx * dt;
+        exitingToy.y = Math.max(0, exitingToy.y + exitingToy.vy * dt);
+        if (exitingToy.kind === 'ball') {
+          exitingToy.rotation -= (exitingToy.vx * dt) / Math.max(8, exitingToy.radius);
+        }
+        if (exitingToy.x > viewW + exitingToy.radius || exitingToy.x < -exitingToy.radius * 3) {
+          exitingToy = null;
+        }
+      }
+      if (exitingPet) {
+        exitingPet.x += exitingPet.vx * dt;
+        if (exitingPet.y > 0 || exitingPet.vy > 0) {
+          exitingPet.vy -= 1500 * dt;
+          exitingPet.y = Math.max(0, exitingPet.y + exitingPet.vy * dt);
+        }
+        exitingPet.animationPhase += dt;
+        const stride = Math.max(36, exitingPet.petSize * 0.85);
+        exitingPet.gaitPhase = (exitingPet.gaitPhase + Math.abs(exitingPet.vx * dt) / stride) % 10000;
+        if (exitingPet.x > viewW + 12 || exitingPet.x < -exitingPet.petSize - 12) {
+          exitingPet = null;
+        }
       }
 
       // Step toy even if pet is still running over from the adjacent window

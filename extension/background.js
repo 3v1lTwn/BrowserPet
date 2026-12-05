@@ -282,7 +282,9 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         enterSide: msg.side === 'right' ? 'left' : 'right',
         yFromBottom: msg.yFromBottom ?? 0,
         vx: msg.vx ?? 150,
-        vy: msg.vy ?? 0
+        vy: msg.vy ?? 0,
+        gaitPhase: msg.gaitPhase ?? 0,
+        animationPhase: msg.animationPhase ?? 0
       };
 
       const ok = await sendToTabSafe(target.tab, enterMsg);

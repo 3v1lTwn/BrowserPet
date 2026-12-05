@@ -120,12 +120,13 @@
       this.canCrossLeft = false;
       this.canCrossRight = false;
       this.lastEdgeCross = null;
+      this.isEnteringEdge = false;
     }
     static fromEdgeTransfer(enterSide, data, bounds) {
       const radius = Math.max(10, data?.radius || 18);
-      const maxX = Math.max(0, (bounds.width || 800) - radius * 2);
       const maxY = Math.max(0, (bounds.height || 600) - radius * 2);
-      const x = enterSide === 'left' ? 4 : Math.max(0, maxX - 4);
+      // Start just outside the edge so the ball slides smoothly into view!
+      const x = enterSide === 'left' ? -radius * 1.5 : (bounds.width || 800) - radius * 0.5;
       const y = clamp(data?.y ?? 20, 0, maxY);
       const speedX = Math.max(120, Math.abs(data?.vx ?? 220));
       const vx = enterSide === 'left' ? speedX : -speedX;
@@ -133,6 +134,8 @@
       const toy = new PetToyEngine(data?.kind || 'ball', x, y, vx, vy, bounds, radius);
       toy.batCount = Math.max(0, Number(data?.batCount) || 0);
       toy.lifetime = Math.max(0, Number(data?.lifetime) || 0);
+      toy.rotation = Number.isFinite(data?.rotation) ? data.rotation : 0;
+      toy.isEnteringEdge = true;
       return toy;
     }
     bounceFromEdge(side) {
@@ -174,7 +177,12 @@
       const maxX = Math.max(0, this.bounds.width - this.radius * 2);
       this.lastEdgeCross = null;
 
-      if (this.x <= 0) {
+      if (this.isEnteringEdge) {
+        // Allow ball to smoothly slide across the border until fully inside bounds
+        if (this.x >= 0 && this.x <= maxX) {
+          this.isEnteringEdge = false;
+        }
+      } else if (this.x <= 0) {
         this.x = 0;
         if (this.canCrossLeft && this.vx < -20) {
           this.lastEdgeCross = {
@@ -184,6 +192,7 @@
             vy: this.vy,
             kind: this.kind,
             radius: this.radius,
+            rotation: this.rotation,
             batCount: this.batCount,
             lifetime: this.lifetime
           };
@@ -201,6 +210,7 @@
             vy: this.vy,
             kind: this.kind,
             radius: this.radius,
+            rotation: this.rotation,
             batCount: this.batCount,
             lifetime: this.lifetime
           };
@@ -338,6 +348,7 @@
       this.canCrossRight = false;
       this.pendingCrossDirection = null;
       this.lastEdgeCross = null;
+      this.isEnteringEdge = false;
       this.rngState = (opts.seed || 0x5eedcafe) >>> 0;
       if (this.rngState === 0) this.rngState = 1;
     }
@@ -360,13 +371,18 @@
       this.y = clamp(y, 0, this.maxY);
     }
 
-    enterFromEdge(side, yFromBottom, vx, vy = 0) {
+    enterFromEdge(side, yFromBottom, vx, vy = 0, opts = {}) {
       this.y = clamp(yFromBottom || 0, 0, this.maxY);
-      this.x = side === 'left' ? 4 : Math.max(0, this.maxX - 4);
+      // Start off-screen so the pet's nose peeks in smoothly as its tail exits the previous window!
+      this.x = side === 'left' ? -this.petSize * 0.85 : this.bounds.width - this.petSize * 0.15;
       this.facing = side === 'left' ? 'right' : 'left';
+      this.turnProgress = this.facing === 'right' ? 1 : -1;
       const speed = Math.max(this.movementSpeed * 0.9, Math.abs(vx || 0));
       this.vx = side === 'left' ? speed : -speed;
       this.vy = Number.isFinite(vy) ? vy : 0;
+      if (Number.isFinite(opts.gaitPhase)) this.gaitPhase = opts.gaitPhase;
+      if (Number.isFinite(opts.animationPhase)) this.animationPhase = opts.animationPhase;
+      this.isEnteringEdge = true;
       this.pendingCrossDirection = null;
       this.lastEdgeCross = null;
       this.pendingClimbSurface = null;
@@ -548,7 +564,16 @@
         }
       }
 
-      this.x = clamp(this.x, 0, this.maxX);
+      if (this.isEnteringEdge) {
+        if (this.x >= 0 && this.x <= this.maxX) {
+          this.isEnteringEdge = false;
+          this.x = clamp(this.x, 0, this.maxX);
+        } else {
+          this.x = clamp(this.x, -this.petSize, this.bounds.width);
+        }
+      } else {
+        this.x = clamp(this.x, 0, this.maxX);
+      }
       this.y = clamp(this.y, 0, this.maxY);
       this._updateTelemetry(dt, prevX, prevVx);
       return events;
@@ -560,7 +585,11 @@
       this.x += this.vx * dt;
       this.y += this.vy * dt;
 
-      if (this.x <= 0) {
+      if (this.isEnteringEdge) {
+        if (this.x >= 0 && this.x <= this.maxX) {
+          this.isEnteringEdge = false;
+        }
+      } else if (this.x <= 0) {
         this.x = 0;
         if (this.canCrossLeft && this.vx < -20 && !this.pendingClimbSurface) {
           this.lastEdgeCross = { side: 'left', y: this.y, vx: this.vx, vy: this.vy };
