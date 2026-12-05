@@ -1,0 +1,9 @@
+{
+  "name": "browserpet",
+  "version": "1.0.0",
+  "private": true,
+  "description": "BrowserPet — 100% free, offline browser extension pet for Chrome, Opera, and Safari",
+  "scripts": {
+    "test": "node --test tests/engine.test.mjs"
+  }
+}

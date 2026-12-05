@@ -1,0 +1,26 @@
+name: BrowserPet CI
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Run unit tests
+        run: npm test
+      - name: Package Chrome & Opera extension zip
+        run: bash scripts/package.sh v1.0.0
+      - name: Upload extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BrowserPet-chrome-opera
+          path: dist/BrowserPet-chrome-opera-v1.0.0.zip

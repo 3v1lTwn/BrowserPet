@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>BrowserPet</title>
+  <style>
+    body { margin: 0; padding: 14px; width: 290px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #14161d; color: #f2f4f8; }
+    h1 { margin: 0 0 2px; font-size: 16px; }
+    .sub { font-size: 11px; color: #94a0b8; margin-bottom: 12px; }
+    .row { display: flex; align-items: center; justify-content: space-between; margin: 8px 0; font-size: 13px; }
+    .btns { display: flex; gap: 8px; margin: 10px 0; }
+    button { flex: 1; background: #252936; color: #fff; border: 1px solid #363c4e; border-radius: 7px; padding: 7px 10px; font-weight: 600; cursor: pointer; font-size: 12px; }
+    button.primary { background: #2563eb; border-color: #3b82f6; }
+    button.warm { background: #b45309; border-color: #d97706; }
+    select, input[type="range"] { width: 100%; margin-top: 4px; }
+    select { background: #1b1f2a; color: #fff; border: 1px solid #363c4e; border-radius: 6px; padding: 5px; }
+    .slider-block { margin: 10px 0; font-size: 12px; }
+    .slider-head { display: flex; justify-content: space-between; color: #cbd5e1; }
+  </style>
+</head>
+<body>
+  <h1>🐾 BrowserPet</h1>
+  <div class="sub">100% Free · Offline · Chrome, Opera &amp; Safari</div>
+
+  <div class="row"><label><input type="checkbox" id="visible" /> Visible</label><label><input type="checkbox" id="living" /> ✨ Living Mode</label></div>
+  <div class="row"><label><input type="checkbox" id="crossWin" /> Walk Across Side-by-Side Windows</label></div>
+
+  <div class="btns">
+    <button class="primary" id="ballBtn">🎾 Throw Ball</button>
+    <button class="warm" id="treatBtn">🦴 Drop Treat</button>
+  </div>
+
+  <div class="slider-block">
+    <div class="slider-head"><span>Movement Mode</span></div>
+    <select id="mode">
+      <option value="roam">Roam Freely</option>
+      <option value="followMouse">Follow Mouse</option>
+      <option value="stayPut">Stay Put</option>
+    </select>
+  </div>
+
+  <div class="slider-block">
+    <div class="slider-head"><span>Pet Size</span><span id="sizeVal">140 px</span></div>
+    <input type="range" id="size" min="64" max="280" step="4" value="140" />
+  </div>
+
+  <div class="slider-block">
+    <div class="slider-head"><span>Walking Speed</span><span id="speedVal">150 px/s</span></div>
+    <input type="range" id="speed" min="30" max="300" step="5" value="150" />
+  </div>
+
+  <div class="btns">
+    <button id="studioBtn">Open BrowserPet Studio ↗</button>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
