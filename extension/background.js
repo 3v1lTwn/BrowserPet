@@ -182,6 +182,25 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const senderWindowId = sender?.tab?.windowId ?? null;
     const senderIsActiveTab = sender?.tab?.active !== false;
 
+    if (msg.type === 'PET_TAB_VISIBLE' && senderWindowId !== null) {
+      if (Date.now() - lastEdgeCrossAt > 2500) {
+        const prevId = activeOwnerWindowId;
+        activeOwnerWindowId = senderWindowId;
+        if (prevId !== null && prevId !== senderWindowId) {
+          try {
+            const prevTabs = await api.tabs.query({ windowId: prevId, active: true });
+            if (prevTabs[0]) {
+              api.tabs.sendMessage(prevTabs[0].id, { type: 'PET_OWNERSHIP_CHANGED', isOwner: false }).catch(() => {});
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+      sendResponse({ ok: true });
+      return;
+    }
+
     if (msg.type === 'PET_QUERY_OWNERSHIP') {
       const ownerId = await ensureActiveOwnerWindow();
       if (ownerId === null && senderWindowId !== null) {

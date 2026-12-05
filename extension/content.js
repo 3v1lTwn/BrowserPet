@@ -1,7 +1,10 @@
 (function () {
   'use strict';
-  if (window.__browserPetInjected) return;
-  window.__browserPetInjected = true;
+  if (typeof window.__browserPetCleanup === 'function') {
+    try { window.__browserPetCleanup(); } catch {}
+  }
+  const existingHost = document.getElementById('browserpet-overlay-host');
+  if (existingHost) existingHost.remove();
 
   const api = typeof browser !== 'undefined' ? browser : chrome;
   const { DEFAULT_SETTINGS, sanitizeSettings, PetBehaviorEngine, PetToyEngine, PettingDetector } = globalThis.BrowserPetEngine;
@@ -15,7 +18,7 @@
   // Shadow DOM host so page CSS never interferes with BrowserPet
   const host = document.createElement('div');
   host.id = 'browserpet-overlay-host';
-  host.style.cssText = 'position:fixed;inset:0;z-index:2147483646;pointer-events:none;';
+  host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
   const shadow = host.attachShadow({ mode: 'open' });
 
   const canvas = document.createElement('canvas');
@@ -428,8 +431,20 @@
 
   let lastTs = performance.now();
   let lastScan = 0;
+  let rafId = 0;
+  let disposed = false;
+
+  window.__browserPetCleanup = () => {
+    disposed = true;
+    if (rafId) cancelAnimationFrame(rafId);
+    host.remove();
+  };
 
   function loop(ts) {
+    if (disposed) return;
+    if (window.innerWidth !== viewW || window.innerHeight !== viewH) {
+      resizeCanvas();
+    }
     const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
     lastTs = ts;
     if (edgeCrossCooldown > 0) edgeCrossCooldown = Math.max(0, edgeCrossCooldown - dt);
@@ -466,7 +481,7 @@
     }
 
     render();
-    requestAnimationFrame(loop);
+    rafId = requestAnimationFrame(loop);
   }
 
   // Listen directly to storage changes so newly imported pets & settings apply instantly
@@ -476,28 +491,22 @@
     }
   });
 
-  // Whenever this tab becomes visible in front of the user, refresh ownership & settings immediately
+  // Whenever this tab becomes visible in front of the user, show the pet immediately!
   document.addEventListener('visibilitychange', async () => {
-    if (!document.hidden) {
+    if (!document.hidden && edgeCrossCooldown <= 0) {
+      isWindowOwner = true;
       await loadStorageState();
-      try {
-        const resp = await api.runtime.sendMessage({ type: 'PET_QUERY_OWNERSHIP' });
-        if (resp && typeof resp.isOwner === 'boolean') isWindowOwner = resp.isOwner;
-      } catch {
-        // ignore
-      }
+      api.runtime.sendMessage({ type: 'PET_TAB_VISIBLE' }).catch(() => {});
     }
   });
 
-  // Initialize ownership + storage then start 60 FPS loop
+  // Start immediately on the visible tab
   (async () => {
     await loadStorageState();
-    try {
-      const resp = await api.runtime.sendMessage({ type: 'PET_QUERY_OWNERSHIP' });
-      if (resp && typeof resp.isOwner === 'boolean') isWindowOwner = resp.isOwner;
-    } catch {
+    if (!document.hidden) {
       isWindowOwner = true;
+      api.runtime.sendMessage({ type: 'PET_TAB_VISIBLE' }).catch(() => {});
     }
-    requestAnimationFrame(loop);
+    rafId = requestAnimationFrame(loop);
   })();
 })();
